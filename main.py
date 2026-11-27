@@ -1,4 +1,5 @@
 import json
+import ssl
 import threading
 import urllib.request
 from datetime import date
@@ -59,6 +60,20 @@ WEATHER_CODES = {
     96: "Thunderstorm & Hail",
     99: "Heavy Thunderstorm & Hail",
 }
+
+
+def make_ssl_context():
+    """HTTPS context that works on Android.
+
+    Python packaged for Android does not see the phone's trusted
+    certificates, so HTTPS requests fail unless we point it at the
+    certificate bundle shipped with the `certifi` package.
+    """
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
 
 def weather_description(code):
@@ -165,6 +180,7 @@ class WeatherApp(App):
         if self.refresh_button.disabled:
             return
         self.refresh_button.disabled = True
+        self.condition.font_size = 19
         self.condition.text = "Updating weather..."
         threading.Thread(
             target=self.fetch_weather,
@@ -177,11 +193,17 @@ class WeatherApp(App):
                 API_URL,
                 headers={"User-Agent": "MyLocalWeather/1.0"}
             )
-            with urllib.request.urlopen(request, timeout=15) as response:
+            with urllib.request.urlopen(
+                request, timeout=15, context=make_ssl_context()
+            ) as response:
                 data = json.loads(response.read().decode())
-        except Exception:
+        except Exception as error:
+            # Show the reason so problems on the phone can be diagnosed.
+            reason = f"{type(error).__name__}: {error}"[:80]
             Clock.schedule_once(
-                lambda dt: self.show_error("Connection error. Please retry.")
+                lambda dt: self.show_error(
+                    f"Connection error. Please retry.\n{reason}"
+                )
             )
             return
 
@@ -189,6 +211,7 @@ class WeatherApp(App):
 
     def show_error(self, message):
         self.condition.text = message
+        self.condition.font_size = 13 if "\n" in message else 19
         self.refresh_button.disabled = False
 
     def update_weather(self, data):

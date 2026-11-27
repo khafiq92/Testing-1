@@ -5,8 +5,8 @@ package.domain = org.khafiq
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
 source.exclude_dirs = .github,bin,.buildozer,__pycache__
-version = 1.0
-requirements = python3,kivy==2.3.0
+version = 1.1
+requirements = python3,kivy==2.3.0,openssl,certifi
 orientation = portrait
 fullscreen = 0
 

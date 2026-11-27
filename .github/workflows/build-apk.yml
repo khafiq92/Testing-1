@@ -38,6 +38,7 @@ jobs:
         with:
           path: |
             ~/.buildozer
+            ~/.android/debug.keystore
             .buildozer
           key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: buildozer-${{ runner.os }}-
