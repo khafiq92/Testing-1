@@ -1,273 +1,325 @@
-import json
-import ssl
-import threading
-import urllib.request
-from datetime import date
+import ast
+import operator
 
 from kivy.app import App
-from kivy.clock import Clock
+from kivy.core.window import Window
 from kivy.graphics import Color, Rectangle
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
 from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
-from kivy.uix.scrollview import ScrollView
 from kivy.utils import get_color_from_hex
 
-# Batu Pahat, Johor
-LATITUDE = 1.85
-LONGITUDE = 102.93
+BG = "#10243D"
+NUMBER_BTN = "#1E3A5F"
+OPERATOR_BTN = "#247BA0"
+FUNCTION_BTN = "#3D5A80"
+EQUALS_BTN = "#F4A259"
 
-API_URL = (
-    "https://api.open-meteo.com/v1/forecast"
-    f"?latitude={LATITUDE}&longitude={LONGITUDE}"
-    "&current=temperature_2m,relative_humidity_2m,"
-    "apparent_temperature,precipitation,weather_code,"
-    "wind_speed_10m"
-    "&daily=weather_code,temperature_2m_max,"
-    "temperature_2m_min,precipitation_probability_max"
-    "&timezone=Asia%2FKuala_Lumpur&forecast_days=7"
-)
+OPERATORS = "+−×÷"
 
-# WMO weather interpretation codes used by Open-Meteo
-WEATHER_CODES = {
-    0: "Clear Sky",
-    1: "Mainly Clear",
-    2: "Partly Cloudy",
-    3: "Cloudy",
-    45: "Fog",
-    48: "Rime Fog",
-    51: "Light Drizzle",
-    53: "Drizzle",
-    55: "Heavy Drizzle",
-    56: "Freezing Drizzle",
-    57: "Heavy Freezing Drizzle",
-    61: "Light Rain",
-    63: "Rain",
-    65: "Heavy Rain",
-    66: "Freezing Rain",
-    67: "Heavy Freezing Rain",
-    71: "Light Snow",
-    73: "Snow",
-    75: "Heavy Snow",
-    77: "Snow Grains",
-    80: "Light Rain Showers",
-    81: "Rain Showers",
-    82: "Heavy Rain Showers",
-    85: "Snow Showers",
-    86: "Heavy Snow Showers",
-    95: "Thunderstorm",
-    96: "Thunderstorm & Hail",
-    99: "Heavy Thunderstorm & Hail",
+# Button layout, row by row (5 rows x 4 columns)
+BUTTONS = [
+    ["C", "DEL", "%", "÷"],
+    ["7", "8", "9", "×"],
+    ["4", "5", "6", "−"],
+    ["1", "2", "3", "+"],
+    ["±", "0", ".", "="],
+]
+
+_ALLOWED_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
 }
+_ALLOWED_UNARY = {ast.USub: operator.neg, ast.UAdd: operator.pos}
 
 
-def make_ssl_context():
-    """HTTPS context that works on Android.
-
-    Python packaged for Android does not see the phone's trusted
-    certificates, so HTTPS requests fail unless we point it at the
-    certificate bundle shipped with the `certifi` package.
-    """
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
-
-
-def weather_description(code):
-    return WEATHER_CODES.get(code, "Unknown")
+def _eval_node(node):
+    if isinstance(node, ast.Expression):
+        return _eval_node(node.body)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in _ALLOWED_BINOPS:
+        return _ALLOWED_BINOPS[type(node.op)](
+            _eval_node(node.left), _eval_node(node.right)
+        )
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _ALLOWED_UNARY:
+        return _ALLOWED_UNARY[type(node.op)](_eval_node(node.operand))
+    raise ValueError("Unsupported expression")
 
 
-def fmt(value, suffix=""):
-    """Format an API value, showing '--' when it is missing."""
-    return "--" if value is None else f"{value}{suffix}"
+def calculate(expression):
+    """Safely evaluate a calculator expression such as '12×3−4÷2'."""
+    python_expr = (
+        expression.replace("×", "*").replace("÷", "/").replace("−", "-")
+    )
+    return _eval_node(ast.parse(python_expr, mode="eval"))
 
 
-def format_day(iso_day):
-    """Turn '2026-11-26' into 'Thu 26 Nov' (falls back to the raw text)."""
-    try:
-        return date.fromisoformat(iso_day).strftime("%a %d %b")
-    except (TypeError, ValueError):
-        return str(iso_day)
+def format_number(value):
+    """Show 4 instead of 4.0 and avoid long floating-point tails."""
+    if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            raise ValueError("Not a number")
+        value = round(value, 10)
+        if value.is_integer() and abs(value) < 1e15:
+            return str(int(value))
+        return f"{value:.10g}"
+    return str(value)
 
 
-class WeatherApp(App):
+class CalculatorApp(App):
 
     def build(self):
-        self.title = "My Local Weather"
+        self.title = "My Calculator"
+        Window.clearcolor = get_color_from_hex(BG)
 
-        self.root_layout = BoxLayout(
-            orientation="vertical",
-            padding=18,
-            spacing=12
-        )
+        self.expression = ""
+        self.just_calculated = False
 
-        with self.root_layout.canvas.before:
-            Color(*get_color_from_hex("#10243D"))
-            self.bg = Rectangle(
-                pos=self.root_layout.pos,
-                size=self.root_layout.size
-            )
+        root = BoxLayout(orientation="vertical", padding=16, spacing=12)
+        with root.canvas.before:
+            Color(*get_color_from_hex(BG))
+            self.bg = Rectangle(pos=root.pos, size=root.size)
+        root.bind(pos=self._update_bg, size=self._update_bg)
 
-        self.root_layout.bind(
-            pos=self.update_bg,
-            size=self.update_bg
-        )
-
-        self.add_label("MY LOCAL WEATHER", 22, "#FFFFFF")
-        self.add_label("Batu Pahat, Johor", 17, "#B8D9F5")
-
-        self.temperature = self.add_label("-- °C", 55, "#FFFFFF")
-        self.condition = self.add_label(
-            "Loading weather...", 19, "#FFD166"
-        )
-        self.details = self.add_label(
-            "Humidity: -- | Wind: --", 15, "#FFFFFF"
-        )
-        self.feels = self.add_label(
-            "Feels like: -- °C", 15, "#FFFFFF"
-        )
-
-        self.refresh_button = Button(
-            text="REFRESH WEATHER",
+        root.add_widget(Label(
+            text="MY CALCULATOR",
+            font_size=20,
+            color=get_color_from_hex("#B8D9F5"),
             size_hint_y=None,
-            height=48,
-            background_normal="",
-            background_color=get_color_from_hex("#247BA0")
+            height=36,
+        ))
+
+        # Small line: the expression being typed
+        self.history = Label(
+            text="",
+            font_size=22,
+            color=get_color_from_hex("#B8D9F5"),
+            halign="right",
+            valign="bottom",
+            size_hint_y=0.12,
         )
-        self.refresh_button.bind(on_press=self.load_weather)
-        self.root_layout.add_widget(self.refresh_button)
+        self.history.bind(size=self._fit_text)
+        root.add_widget(self.history)
 
-        self.add_label("7-DAY FORECAST", 19, "#FFD166")
-
-        self.forecast_box = GridLayout(
-            cols=1,
-            spacing=8,
-            size_hint_y=None
+        # Big line: current input or result
+        self.display = Label(
+            text="0",
+            font_size=56,
+            bold=True,
+            color=(1, 1, 1, 1),
+            halign="right",
+            valign="middle",
+            size_hint_y=0.2,
+            shorten=True,
+            shorten_from="left",
         )
-        self.forecast_box.bind(
-            minimum_height=self.forecast_box.setter("height")
-        )
+        self.display.bind(size=self._fit_text)
+        root.add_widget(self.display)
 
-        scroll = ScrollView()
-        scroll.add_widget(self.forecast_box)
-        self.root_layout.add_widget(scroll)
+        grid = GridLayout(cols=4, spacing=10, size_hint_y=0.68)
+        for row in BUTTONS:
+            for label in row:
+                grid.add_widget(self._make_button(label))
+        root.add_widget(grid)
 
-        self.load_weather()
-        return self.root_layout
+        return root
 
-    def update_bg(self, instance, value):
+    # ---------- UI helpers ----------
+
+    def _update_bg(self, instance, value):
         self.bg.pos = instance.pos
         self.bg.size = instance.size
 
-    def add_label(self, text, size, color):
-        # Height scales with font size so large text (e.g. the 55px
-        # temperature) is not clipped.
-        label = Label(
-            text=text,
-            font_size=size,
-            color=get_color_from_hex(color),
-            size_hint_y=None,
-            height=max(42, int(size * 1.4))
+    @staticmethod
+    def _fit_text(label, size):
+        label.text_size = size
+
+    def _make_button(self, label):
+        if label == "=":
+            color = EQUALS_BTN
+        elif label in OPERATORS:
+            color = OPERATOR_BTN
+        elif label in ("C", "DEL", "%", "±"):
+            color = FUNCTION_BTN
+        else:
+            color = NUMBER_BTN
+
+        button = Button(
+            text=label,
+            font_size=30,
+            bold=True,
+            background_normal="",
+            background_down="",
+            background_color=get_color_from_hex(color),
         )
-        self.root_layout.add_widget(label)
-        return label
+        button.bind(on_press=self.on_button)
+        return button
 
-    def load_weather(self, *args):
-        # Ignore taps while a request is already running.
-        if self.refresh_button.disabled:
+    def refresh(self):
+        self.display.text = self.expression or "0"
+
+    # ---------- Button logic ----------
+
+    def on_button(self, button):
+        key = button.text
+        if key == "C":
+            self.clear()
+        elif key == "DEL":
+            self.delete()
+        elif key == "=":
+            self.equals()
+        elif key == "%":
+            self.percent()
+        elif key == "±":
+            self.toggle_sign()
+        elif key in OPERATORS:
+            self.add_operator(key)
+        elif key == ".":
+            self.add_decimal()
+        else:
+            self.add_digit(key)
+
+    def clear(self):
+        self.expression = ""
+        self.history.text = ""
+        self.just_calculated = False
+        self.refresh()
+
+    def delete(self):
+        if self.just_calculated:
+            self.clear()
             return
-        self.refresh_button.disabled = True
-        self.condition.font_size = 19
-        self.condition.text = "Updating weather..."
-        threading.Thread(
-            target=self.fetch_weather,
-            daemon=True
-        ).start()
+        self.expression = self.expression[:-1]
+        self.refresh()
 
-    def fetch_weather(self):
+    def _start_fresh_if_needed(self):
+        # Typing a number right after "=" starts a new calculation.
+        if self.just_calculated or self.expression == "Error":
+            self.expression = ""
+            self.history.text = ""
+            self.just_calculated = False
+
+    def add_digit(self, digit):
+        self._start_fresh_if_needed()
+        last_number = self._last_number()
+        if last_number == "0":
+            # Replace a lone leading zero ("0" -> "7", not "07")
+            self.expression = self.expression[:-1]
+        self.expression += digit
+        self.refresh()
+
+    def add_decimal(self):
+        self._start_fresh_if_needed()
+        last_number = self._last_number()
+        if "." in last_number:
+            return
+        if last_number in ("", "-"):
+            self.expression += "0"
+        self.expression += "."
+        self.refresh()
+
+    def add_operator(self, op):
+        if self.expression == "Error":
+            self.expression = ""
+        self.just_calculated = False
+        if not self.expression:
+            if op == "−":
+                self.expression = "−"
+                self.refresh()
+            return
+        if self.expression[-1] in OPERATORS or self.expression[-1] == ".":
+            # Replace the previous operator instead of stacking them
+            self.expression = self.expression[:-1]
+            if not self.expression:
+                return
+        self.expression += op
+        self.refresh()
+
+    def toggle_sign(self):
+        if self.expression == "Error":
+            return
+        self.just_calculated = False
+        number = self._last_number()
+        if not number or number == "−":
+            return
+        start = len(self.expression) - len(number)
+        prefix = self.expression[:start]
+        if number.startswith("−"):
+            # "−7" -> "7", "5×−7" -> "5×7"
+            self.expression = prefix + number[1:]
+        elif not prefix:
+            self.expression = "−" + number          # "7" -> "−7"
+        elif prefix[-1] == "−":
+            self.expression = prefix[:-1] + "+" + number   # "5−3" -> "5+3"
+        elif prefix[-1] == "+":
+            self.expression = prefix[:-1] + "−" + number   # "5+3" -> "5−3"
+        else:
+            self.expression = prefix + "−" + number        # "5×3" -> "5×−3"
+        self.refresh()
+
+    def percent(self):
+        number = self._last_number()
+        if not number or number == "−":
+            return
+        start = len(self.expression) - len(number)
+        prefix = self.expression[:start]
         try:
-            request = urllib.request.Request(
-                API_URL,
-                headers={"User-Agent": "MyLocalWeather/1.0"}
-            )
-            with urllib.request.urlopen(
-                request, timeout=15, context=make_ssl_context()
-            ) as response:
-                data = json.loads(response.read().decode())
-        except Exception as error:
-            # Show the reason so problems on the phone can be diagnosed.
-            reason = f"{type(error).__name__}: {error}"[:80]
-            Clock.schedule_once(
-                lambda dt: self.show_error(
-                    f"Connection error. Please retry.\n{reason}"
-                )
-            )
+            value = calculate(number) / 100
+            if prefix and prefix[-1] in "+−":
+                # Like phone calculators: 200 + 10% -> 200 + 20
+                value *= calculate(prefix[:-1])
+        except Exception:
             return
+        self.expression = self.expression[:start] + format_number(value).replace(
+            "-", "−"
+        )
+        self.just_calculated = False
+        self.refresh()
 
-        Clock.schedule_once(lambda dt: self.update_weather(data))
-
-    def show_error(self, message):
-        self.condition.text = message
-        self.condition.font_size = 13 if "\n" in message else 19
-        self.refresh_button.disabled = False
-
-    def update_weather(self, data):
+    def equals(self):
+        if not self.expression or self.expression == "Error":
+            return
+        expr = self.expression
+        while expr and (expr[-1] in OPERATORS or expr[-1] == "."):
+            expr = expr[:-1]
+        if not expr:
+            return
         try:
-            self.render_weather(data)
-        except (KeyError, IndexError, TypeError):
-            self.show_error("Unexpected data. Please retry.")
+            result = format_number(calculate(expr)).replace("-", "−")
+        except ZeroDivisionError:
+            self.history.text = expr + " ="
+            self.expression = "Error"
+            self.display.text = "Cannot divide by 0"
+            self.just_calculated = True
             return
-        self.refresh_button.disabled = False
+        except Exception:
+            self.history.text = expr + " ="
+            self.expression = "Error"
+            self.display.text = "Error"
+            self.just_calculated = True
+            return
+        self.history.text = expr + " ="
+        self.expression = result
+        self.just_calculated = True
+        self.refresh()
 
-    def render_weather(self, data):
-        current = data["current"]
-
-        self.temperature.text = fmt(current.get("temperature_2m"), " °C")
-        self.condition.text = weather_description(
-            current.get("weather_code")
-        )
-        self.details.text = (
-            f"Humidity: {fmt(current.get('relative_humidity_2m'), '%')}"
-            "   |   "
-            f"Wind: {fmt(current.get('wind_speed_10m'), ' km/h')}"
-        )
-        self.feels.text = (
-            f"Feels like: {fmt(current.get('apparent_temperature'), ' °C')}"
-            "   |   "
-            f"Rain: {fmt(current.get('precipitation'), ' mm')}"
-        )
-
-        self.forecast_box.clear_widgets()
-
-        daily = data["daily"]
-        for i, day in enumerate(daily["time"]):
-            description = weather_description(daily["weather_code"][i])
-            minimum = fmt(daily["temperature_2m_min"][i], "°C")
-            maximum = fmt(daily["temperature_2m_max"][i], "°C")
-            rain_chance = fmt(
-                daily["precipitation_probability_max"][i], "%"
-            )
-
-            row = Label(
-                text=(
-                    f"{format_day(day)}  |  {description}\n"
-                    f"{minimum} - {maximum}  |  Rain: {rain_chance}"
-                ),
-                font_size=15,
-                color=(1, 1, 1, 1),
-                size_hint_y=None,
-                height=65,
-                halign="left",
-                valign="middle"
-            )
-            row.bind(
-                size=lambda obj, val: setattr(obj, "text_size", val)
-            )
-            self.forecast_box.add_widget(row)
+    def _last_number(self):
+        """The number currently being typed at the end of the expression."""
+        i = len(self.expression)
+        while i > 0 and (self.expression[i - 1].isdigit()
+                         or self.expression[i - 1] == "."):
+            i -= 1
+        # Include a leading minus sign that belongs to the number
+        if i > 0 and self.expression[i - 1] == "−" and (
+            i == 1 or self.expression[i - 2] in OPERATORS
+        ):
+            i -= 1
+        return self.expression[i:]
 
 
 if __name__ == "__main__":
-    WeatherApp().run()
+    CalculatorApp().run()

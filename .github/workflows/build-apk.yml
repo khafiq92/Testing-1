@@ -47,20 +47,20 @@ jobs:
         run: yes | buildozer android debug
 
       - name: Rename APK
-        run: cp bin/*.apk MyLocalWeather.apk
+        run: cp bin/*.apk MyCalculator.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: MyLocalWeather-apk
-          path: MyLocalWeather.apk
+          name: MyCalculator-apk
+          path: MyCalculator.apk
 
       - name: Publish APK as a GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "build-${{ github.run_number }}" MyLocalWeather.apk \
+          gh release create "build-${{ github.run_number }}" MyCalculator.apk \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "My Local Weather (build ${{ github.run_number }})" \
-            --notes "Android APK (arm64) built from ${{ github.sha }}. Download MyLocalWeather.apk below and open it on your phone to install."
+            --title "My Calculator (build ${{ github.run_number }})" \
+            --notes "Android APK (arm64) built from ${{ github.sha }}. Download MyCalculator.apk below and open it on your phone to install."

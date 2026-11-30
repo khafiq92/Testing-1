@@ -1,16 +1,15 @@
 [app]
-title = My Local Weather
-package.name = mylocalweather
+title = My Calculator
+package.name = mycalculator
 package.domain = org.khafiq
 source.dir = .
 source.include_exts = py,png,jpg,kv,atlas
 source.exclude_dirs = .github,bin,.buildozer,__pycache__
-version = 1.1
-requirements = python3,kivy==2.3.0,openssl,certifi
+version = 1.0
+requirements = python3,kivy==2.3.0
 orientation = portrait
 fullscreen = 0
 
-android.permissions = INTERNET
 android.api = 34
 android.minapi = 24
 android.archs = arm64-v8a
