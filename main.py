@@ -217,7 +217,7 @@ class CalculatorApp(App):
         last_number = self._last_number()
         if "." in last_number:
             return
-        if last_number in ("", "-"):
+        if last_number in ("", "−"):
             self.expression += "0"
         self.expression += "."
         self.refresh()
